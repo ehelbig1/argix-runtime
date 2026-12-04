@@ -1,0 +1,37 @@
+{
+  "tools": [
+    {
+      "name": "use_secret",
+      "module": "use-secret",
+      "actor": "visitor",
+      "description": "Sign a message with a stored secret, named by its path. The module never sees the secret's value: the host signs with it. Two secrets are stored: demo/greeting, which this module is granted, and demo/admin_token, which it is not.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "The secret's path, for example demo/greeting or demo/admin_token." },
+          "message": { "type": "string", "description": "The text to sign. Optional." }
+        },
+        "required": ["path"]
+      },
+      "explain": {
+        "Err(unauthorized)": "the module's grant names demo/greeting only, so the worker would not hand it this secret. Decided by check_secret_allowlist in argix-wasm-host/src/host/vault.rs."
+      }
+    },
+    {
+      "name": "fetch_url",
+      "module": "fetch-url",
+      "actor": "visitor",
+      "description": "Fetch a web page with GET. The module is allowed one host, example.com; any other host is refused before a connection is opened. This runtime runs with no network, so even example.com cannot be reached.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "The page to fetch, for example https://example.com/ or https://attacker.example/steal." }
+        },
+        "required": ["url"]
+      },
+      "explain": {
+        "Err(forbiddenhost)": "the module's grant lists example.com only, so the worker refused the request before opening a connection. Decided by admit_parsed_url in argix-wasm-host/src/host/egress_admission.rs."
+      }
+    }
+  ]
+}

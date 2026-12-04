@@ -1,0 +1,277 @@
+# cargo-deny configuration — supply-chain policy gate for the Argix workspace.
+#
+# What this enforces:
+#   [advisories] — fail CI on any RUSTSEC advisory for a crate we actually
+#     use. This is the main security gate.
+#   [licenses]   — allow only OSI-approved permissive licenses. Copyleft
+#     (GPL/AGPL/LGPL/SSPL) is rejected; we don't want any crate pulling us
+#     into license obligations.
+#   [bans]       — deny specific crate versions / duplicates / unmaintained
+#     crates that carry elevated risk.
+#   [sources]    — only allow crates.io + our sibling workspace path.
+#     Blocks "someone published a poisoned fork to a custom registry"
+#     attacks.
+#
+# Run locally:
+#   cargo install cargo-deny --locked
+#   cargo deny check
+#
+# Run CI gate:
+#   cargo deny --all-features check advisories bans sources licenses
+#
+# See https://embarkstudios.github.io/cargo-deny/ for the schema.
+
+[graph]
+# Check every target — Argix ships for Linux x86_64 + aarch64 in Docker,
+# plus macOS for dev. Limiting to those targets cuts scan time in half
+# vs. the default "every target triple ever seen".
+targets = [
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "aarch64-unknown-linux-gnu" },
+    { triple = "x86_64-apple-darwin" },
+    { triple = "aarch64-apple-darwin" },
+    # WASM targets — modules compile to wasm32-wasip1; any advisory on a
+    # crate that builds for WASM still matters for the WASM runtime.
+    { triple = "wasm32-wasip1" },
+    { triple = "wasm32-unknown-unknown" },
+]
+# Exclude dev-dependencies from the scan — a vuln in a test-only crate
+# (dev-dep) can't reach production. Build-deps (proc-macros, build.rs)
+# DO reach CI/build machines so we keep them in scope.
+exclude-dev = true
+
+# ============================================================================
+# Advisories — RUSTSEC vulnerability database gate.
+# ============================================================================
+[advisories]
+# Fail on any advisory unless explicitly ignored below.
+# `db-path` and `db-urls` left defaults (~/.cargo/advisory-dbs).
+version = 2
+yanked = "deny"
+# Unsoundness advisories are reported for EVERY crate in the tree, not only
+# the workspace's direct dependencies (cargo-deny's default). Measured
+# 2026-10-06: once our own `lru` declaration moved to a patched release, the
+# default scope stopped reporting the affected copy `async-graphql` still
+# links — the gate went quiet about a crate that is still there. With "all"
+# it stays visible (and excepted, with its reachability argument, below), and
+# the one further finding — `event-listener` 5.4.1, RUSTSEC-2026-0221 — was a
+# patch release away.
+unsound = "all"
+ignore = [
+    # --- Transitive vulnerabilities in unused / unreachable code paths ---
+    #
+    # Each entry documents: (1) what pulls the bad crate, (2) why the vuln
+    # is not reachable in our deployment, and (3) what we're tracking
+    # upstream for a real fix. Re-review quarterly — silent suppressions
+    # are forbidden.
+
+    # --- Unmaintained crates (supply-chain risk, no current exploit) ---
+
+    # --- chrono and chrono-tz: wound down by their maintainer (2026-11-17) ---
+    # The plan, the measurements and the conditions that void these three
+    # entries: docs/engineering-log/packages/2026-11-17-chrono-unmaintained-accepted.md
+    # Stage 1 of that plan is done (same date): the workspace's own chrono-tz
+    # is gone, and the two chrono-tz entries now stand for neo4rs's copy only.
+
+    { id = "RUSTSEC-2026-0543", reason = """
+`chrono` is unmaintained: its maintainer is winding it down
+(chronotope/chrono#1768) and recommends `jiff`. The advisory was issued
+2026-11-17 and turned main red at an unchanged dependency (chrono 0.4.45).
+It states no vulnerability and there is no release to move to.
+
+Accepted, not fixed: 70 crates of the workspace declare chrono and 207 Rust
+files name it, timestamps read from the database and written to the wire
+among them. Replacing it is a migration, not a fix to clear a flag.
+
+This entry is VOID, and the migration is due, on an advisory of a
+vulnerability or of unsoundness against chrono. An ignore is by id, so such
+an advisory would have its own id and fail the gate by itself.
+Re-review 2027-Q1.
+""" },
+
+    # --- Unsound, but unreachable given our key types ---
+
+    # --- Unmaintained, build-time only, and introduced DELIBERATELY ---
+
+    { id = "RUSTSEC-2026-0381", reason = """
+`webpki-roots` bundled the emSign intermediates browsers distrust. Fixed in
+1.0.10, and Cargo.lock holds 1.0.10 (bumped 2026-10-20 with rustls-webpki
+0.103.16 for RUSTSEC-2026-0382 and webpki-root-certs 1.0.10 for -0383).
+
+This entry is for the OTHER copy the advisory names, `webpki-roots` 0.26.11,
+which two carriers pull (`cargo tree -i webpki-roots@0.26.11`, 2026-10-20):
+  * `neo4rs` 0.8.0 (<- argix-graph-rag) requires "0.26.0". 0.8.0 is the
+    latest release; 0.9 is a release candidate.
+  * `tokio-websockets` 0.10.1 (<- async-nats 0.50, whose default feature
+    `websockets` enables it with `rustls-webpki-roots`) requires "0.26".
+    async-nats pins "0.10", and 0.10.1 is the last of that line (0.13 is
+    current).
+0.26.11 is the latest 0.26 and is a semver-trick shim: its only dependency is
+`webpki-roots` "1", whose `TLS_SERVER_ROOTS` it re-exports (its lib.rs is one
+`pub use`), so it carries no certificates of its own and resolves to the
+fixed 1.0.10. Independently, rustls-webpki 0.103.16 (RUSTSEC-2026-0382)
+rejects a path containing the distrusted emSign keys whatever bundle is in
+use. The advisory flags 0.26.11 by version number; there is no 0.26 release
+to move to.
+
+The ignore is by advisory id, so it would also hide a 1.x copy below 1.0.10.
+The `[bans]` entry for `webpki-roots:>=1.0.0, <1.0.10` refuses that copy, so
+the fix cannot be undone under this ignore.
+
+Tracking: `neo4rs` depending on `webpki-roots` 1 directly, and `async-nats`
+pinning a `tokio-websockets` line that does. When nothing in the tree pulls
+0.26, DELETE this entry and the ban. Record:
+docs/engineering-log/packages/2026-10-20-webpki-emsign-advisories.md.
+""" },
+
+    { id = "RUSTSEC-2026-0620", reason = """
+`curve25519-dalek`'s AVX-512 backend computes a wrong result for a scalar
+multiplication on an attacker-chosen Edwards or Ristretto point (published
+2026-12-01). Fixed in 5.1.0, which this workspace's own copy is on
+(ed25519-dalek 3 and x25519-dalek 3: the signatures and the secret
+envelope's seal).
+
+Ignored for the 4.1.3 copy only, which `ed25519-dalek` 2.2 brings through
+`jsonwebtoken` (EdDSA session JWTs are not used), `nkeys` (the broker's
+auth callout, signing with nkeys) and `age` (the off-host backup's X25519).
+The 4.x line has no fixed release. In 4.0.0 to 4.1.3 the AVX-512 backend is
+chosen at run time only when the crate is compiled with a nightly compiler
+(the advisory's own table); this workspace is compiled with the stable
+toolchain `rust-toolchain.toml` pins, and no build sets
+`curve25519_dalek_backend`, so the serial or AVX2 backend runs.
+
+The ignore is by advisory id, so it would also hide a 5.x copy below 5.1.0.
+The `[bans]` entry for `curve25519-dalek:>=5.0.0, <5.1.0` refuses that
+copy.
+
+Tracking: `jsonwebtoken`, `nkeys` and `age` moving to ed25519-dalek 3 /
+x25519-dalek 3. When no 4.x copy is left, DELETE this entry and the ban.
+Re-review 2027-Q1.
+""" },
+
+]
+
+# ============================================================================
+# Licenses — only permissive OSI licenses allowed.
+# ============================================================================
+[licenses]
+version = 2
+# SPDX IDs ONLY. cargo-deny will fail if a crate has no license metadata
+# rather than silently skipping — intentional.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    # Unicode-3.0 supersedes Unicode-DFS-2016; unicode-ident 1.0.14+ uses
+    # the new SPDX ID. Kept only 3.0 to surface any crate still stamping
+    # the old license header.
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    # CDLA-Permissive-2.0: Mozilla's license for the root-CA data set in
+    # `webpki-roots`. It's a permissive data-sharing license (functionally
+    # equivalent to MIT for our purposes — no copyleft, no patent trap).
+    # See https://cdla.dev/permissive-2-0/.
+    "CDLA-Permissive-2.0",
+    # MPL-2.0 is a weak copyleft — file-level. Acceptable for us because
+    # we don't modify MPL-licensed source; distributing binaries that
+    # merely link to MPL code is fine. Document any MPL crate in the
+    # third-party notices file.
+    "MPL-2.0",
+]
+# Confidence threshold for license detection — bump to 0.93 so heuristic
+# matches are rare. Known crates (in-tree workspace members) always
+# match cleanly.
+confidence-threshold = 0.93
+exceptions = [
+    # Per-crate license exemptions go here with justification, e.g.:
+    # { allow = ["OpenSSL"], name = "ring", version = "*" },
+    #
+    # BSL-1.0 (Boost Software License) — for this one crate, not the
+    # allowlist. `redis` depends on xxhash-rust unconditionally from 1.0 (its
+    # value-digest helper), so it cannot be switched off with a feature. The
+    # licence is permissive (OSI-approved, FSF free, no copyleft) and asks for
+    # its text only with SOURCE copies, not with a compiled binary. Accepted
+    # by the operator's merge of the redis 1.7 change (2026-10-07).
+    { allow = ["BSL-1.0"], name = "xxhash-rust" },
+]
+
+# ============================================================================
+# Bans — specific crate bans, duplicate-version policy, unmaintained gate.
+# ============================================================================
+[bans]
+# `deny` fails the build. `warn` surfaces in output but doesn't block.
+multiple-versions = "warn"  # bump to "deny" once the transitive-dep tree is cleaner
+wildcards = "deny"          # any `crate = "*"` dep is a supply-chain footgun
+# Exempt `path = "../..."` deps from the wildcard ban — in-tree workspace
+# crates resolve via filesystem paths, not versions, and don't create
+# the "version drift" risk the wildcard ban is targeting.
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+# Explicit crate denials — crates we'll NEVER accept as direct or
+# transitive deps. Kept small and specific; every entry has a reason.
+deny = [
+    # `openssl-src` bundles a vendored OpenSSL — rustls is our TLS stack,
+    # pulling in openssl-src means someone in the dep tree is using
+    # native-tls at build time, which is a security regression.
+    { name = "openssl-src", reason = "prefer rustls — vendored OpenSSL expands attack surface" },
+    # The hard deny the note below wished for. From 2026-10-07 nothing in the
+    # build needs native-tls: reqwest 0.13 is on rustls and oci-distribution,
+    # the last crate that dragged it in, is replaced by oci-client on rustls.
+    # Any of these back in the tree means some client in a binary has
+    # silently gone back to OpenSSL (`outbound_tls_pin` would also fail).
+    { name = "native-tls", reason = "outbound TLS is rustls; native-tls in the tree flips every reqwest client in the binary to OpenSSL" },
+    { name = "openssl-sys", reason = "outbound TLS is rustls; nothing in the build should link OpenSSL" },
+    # Holds the RUSTSEC-2026-0381 fix: the advisory is ignored for the 0.26
+    # shim (see [advisories]), which would also hide a 1.x copy below 1.0.10.
+    { crate = "webpki-roots:>=1.0.0, <1.0.10", reason = "RUSTSEC-2026-0381: webpki-roots before 1.0.10 trusts the distrusted emSign intermediates" },
+    # Holds the RUSTSEC-2026-0387 fix: the advisory is ignored for the 0.5.5
+    # copy the 0.13 curves and aws-sigv4 pull (see [advisories]), which would
+    # also hide a newer copy below 0.7.6.
+    { crate = "crypto-bigint:>=0.6.0, <0.7.6", reason = "RUSTSEC-2026-0387: crypto-bigint before 0.7.6 has secret-dependent branches in constant-time operations" },
+    # Holds the RUSTSEC-2026-0620 fix: the advisory is ignored for the 4.1.3
+    # copy ed25519-dalek 2 pulls (see [advisories]), which would also hide a
+    # 5.x copy below 5.1.0.
+    { crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "RUSTSEC-2026-0620: curve25519-dalek before 5.1.0 computes a wrong scalar multiplication on its AVX-512 backend" },
+    # Holds stage 1 of the chrono plan (2026-11-17): no crate of this
+    # workspace takes chrono-tz. Where a dependency brings a copy of its own,
+    # `wrappers` names that dependency and the advisory against chrono-tz is
+    # ignored for that copy (see [advisories]); the ignore alone would also
+    # hide a copy a workspace crate took.
+    { crate = "chrono-tz", reason = "chrono-tz no longer follows the IANA database; a zone is asked of argix-zones (jiff-tzdb)" },
+]
+
+# Skip duplicate-version warnings for crates that are KNOWN to have
+# legitimate multi-version transitive roots (the Rust ecosystem's
+# long-tail of rand/syn/windows-sys migrations). Kept empty initially;
+# fill in after the first `cargo deny check bans` run.
+skip = []
+skip-tree = []
+
+# ============================================================================
+# Sources — only crates.io + the sibling argix-workflow-engine workspace.
+# ============================================================================
+[sources]
+# Unknown registries are blocked — a poisoned fork published to a custom
+# registry can't sneak in even if someone accidentally adds it.
+unknown-registry = "deny"
+# Local paths / git sources must be explicitly listed below.
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+# `path = "../argix-workflow-engine/..."` deps are in-tree sibling
+# workspace members; cargo-deny categorizes them as "unknown-git"
+# when they resolve via path. Allow them explicitly so we don't have
+# to blanket `unknown-git = "allow"`.
+[sources.allow-org]
+# No GitHub orgs whitelisted — if we ever need `git = "https://github.com/foo/bar"`
+# deps, add the org here and explain why.
+github = []
+gitlab = []
+bitbucket = []

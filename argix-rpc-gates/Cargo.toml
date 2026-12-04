@@ -1,0 +1,37 @@
+[package]
+name = "argix-rpc-gates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The two gates a controller puts in front of a worker's signed data-plane RPC (the dispatch binding and the actor write ceiling), over a small ledger trait, with no database, metrics-registry or engine dependency: a controller with Postgres and a controller with an in-memory ledger decide by the same code (structural check 109)."
+
+[dependencies]
+# `Requirement`: whether a worker key must name a dispatch. The type only;
+# this crate reads no environment.
+argix-deploy-posture = { path = "../argix-deploy-posture" }
+# The wire types the gates read: `DispatchBinding`, the crypto-scheme tag,
+# the run statuses a state write honours, the gated subjects.
+argix-rpc-protocol = { path = "../argix-rpc-protocol" }
+# THE write-ceiling decision (`write_ceiling_denies`) and its audit
+# vocabulary, shared with the worker's gate and the engine's envelope gate.
+argix-dispatch-types = { path = "../argix-dispatch-types" }
+# `CONTROLLER_RPC_IDENTITY`, the reserved id the controller signs under.
+argix-workflow-job-protocol = { path = "../argix-workflow-job-protocol" }
+# The dispatch-binding gate's bounded positive cache.
+dashmap.workspace = true
+# Admission parses a request before it verifies it.
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# The parity tests: an op the controller gates is an op the worker gates,
+# spelled identically.
+argix-capability-world = { path = "../argix-capability-world" }
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

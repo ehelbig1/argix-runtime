@@ -1,0 +1,53 @@
+[package]
+name = "argix-reference-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A small controller for the Argix runtime: it holds secrets, signs a module dispatch to a credential-free worker over NATS, seals the secret envelope, and answers the worker's actor-memory calls through the dispatch-binding and write-ceiling gates. Its record is held in memory; it links no database, no workflow engine and no API surface (structural check 109)."
+
+[[bin]]
+name = "argix-reference-controller"
+path = "src/main.rs"
+
+[dependencies]
+# `refuse_wildcard_grant`: a module's grants name what they grant.
+argix-capability-world = { path = "../argix-capability-world" }
+# `Requirement` (a worker key must name a dispatch) and the posture predicate.
+argix-auth-types = { path = "../argix-auth-types" }
+argix-deploy-posture = { path = "../argix-deploy-posture" }
+# The claim responder and its in-flight seal store. It links no metrics
+# registry; this crate hands the responder `claim_drops_uncounted`.
+argix-envelope-seal = { path = "../argix-envelope-seal" }
+argix-random = { path = "../argix-random" }
+# Admission and the two gates, over this crate's in-memory ledger.
+argix-rpc-gates = { path = "../argix-rpc-gates" }
+# The memory protocol's wire types and the key registry requests verify
+# against.
+argix-rpc-protocol = { path = "../argix-rpc-protocol" }
+# `world_fit_at_dispatch`: a module is checked against the world it declares,
+# by the rule the worker links it with.
+argix-wit-inspector = { path = "../argix-wit-inspector" }
+argix-dispatch-types = { path = "../argix-dispatch-types" }
+# `JobRequest` / `JobResult`, their signatures, the secret envelope, the
+# sealing types and the subjects.
+argix-workflow-job-protocol = { path = "../argix-workflow-job-protocol" }
+async-nats.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "signal", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# A real component, to check a module against the world it declares.
+wat.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true
